@@ -7,7 +7,7 @@ import { blobPeaks, detectHoles } from '../src/vision/detectHoles';
 import { mmToPx, pxToMm, type Point } from '../src/analysis/geometry';
 import type { RGBAImage } from '../src/vision/cv';
 import { writeFileSync } from 'node:fs';
-import { getTarget, scoringDiameter, type RingTarget } from '../src/targets/definitions';
+import { getTarget, ringLineRadii, scoringDiameter, type RingTarget } from '../src/targets/definitions';
 
 let cv: CV;
 beforeAll(async () => {
@@ -38,6 +38,7 @@ function runRing(target: RingTarget, pxPerMm: number, caliberMm: number, shots: 
     pxPerMm: rect.pxPerMm,
     caliberMm,
     black: { cx: rect.aimPx.x, cy: rect.aimPx.y, r: (target.blackDiameterMm / 2) * rect.pxPerMm },
+    ringRadii: ringLineRadii(target).map((mm) => mm * rect.pxPerMm),
     roi: { cx: rect.aimPx.x, cy: rect.aimPx.y, r: (scoringDiameter(target) / 2 + 5) * rect.pxPerMm },
   });
   const found = holes.map((h) => pxToMm(h, rect.aimPx, rect.pxPerMm));

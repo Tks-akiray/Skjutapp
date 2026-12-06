@@ -39,6 +39,13 @@ export const ringDiameter = (t: RingTarget, ring: number): number =>
 /** Outer diameter of the whole scoring area (lowest ring). */
 export const scoringDiameter = (t: RingTarget): number => ringDiameter(t, t.lowestRing);
 
+/** Radii (mm) of every printed ring line, including the inner ten. */
+export function ringLineRadii(t: RingTarget): number[] {
+  const radii = [t.innerTenDiameterMm / 2];
+  for (let ring = 10; ring >= t.lowestRing; ring--) radii.push(ringDiameter(t, ring) / 2);
+  return radii;
+}
+
 // Dimensions per ISSF General Technical Rules, 6.3.4 (target dimensions).
 export const TARGETS: TargetDef[] = [
   {

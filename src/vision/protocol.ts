@@ -12,7 +12,7 @@ export interface VisionApi {
     args: { image: RGBAImage; corners: [Point, Point, Point, Point]; widthMm: number; heightMm: number };
     result: Rectified;
   };
-  detect: { args: { image: RGBAImage; opts: Omit<DetectOptions, 'debug'> }; result: DetectedHole[] };
+  detect: { args: { image: RGBAImage; opts: Omit<DetectOptions, 'debug' | 'trace'> }; result: DetectedHole[] };
 }
 
 export type VisionMethod = keyof VisionApi;

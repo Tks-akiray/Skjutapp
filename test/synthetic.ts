@@ -162,5 +162,10 @@ export function matchPoints(truth: Point[], found: Point[], tol: number) {
       errors.push(bd);
     }
   }
-  return { matched, falsePositives: found.length - used.size, maxError: Math.max(0, ...errors) };
+  return {
+    matched,
+    falsePositives: found.length - used.size,
+    maxError: Math.max(0, ...errors),
+    sumError: errors.reduce((a, b) => a + b, 0),
+  };
 }
