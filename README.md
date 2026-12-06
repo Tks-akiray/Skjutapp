@@ -14,6 +14,10 @@ locally in IndexedDB.
   - Ring targets: the black aiming mark is found automatically and the image is
     rectified, then refined by fitting a homography to the ring lines (residual ≈ 0.1–0.5 mm).
   - Grid targets: you mark 4 corners of a rectangle of N×M squares.
+- **Shot groups**: several groups on one picture. Add a group, press **Assign** and tap
+  the holes that belong to it. Each group has its own colour, statistics, ring score and
+  sight correction, and (except on ring targets, which have one center) its own aim point.
+  In History every group is its own point in the trend chart.
 - **Statistics**: group size (center-to-center and outside-to-outside), width × height,
   mean radius, group center offset, all in mm, MOA and mrad. Sight correction in clicks.
 - **Ring score**: integer and decimal score, inner tens (X). A hole touching a ring
@@ -39,7 +43,7 @@ installing the app as a PWA and working offline need HTTPS (or `localhost`). Ser
 
 ```
 src/
-  analysis/      geometry, group stats, scoring, MOA/MRAD + sight correction
+  analysis/      geometry, group stats, shot groups, scoring, MOA/MRAD + sight correction
   targets/       target definitions (ISSF ring dimensions)
   vision/        OpenCV pipeline (runs in a worker)
     rectify.ts       aim-mark detection, ellipse/quad/scale rectification

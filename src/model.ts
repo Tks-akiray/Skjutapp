@@ -8,6 +8,20 @@ export interface Shot extends Point {
   auto: boolean;
   /** Auto-detected but doubtful (overlap split / odd shape) — worth checking. */
   uncertain?: boolean;
+  /** The shot group this shot belongs to. Missing = the first group. */
+  groupId?: string;
+}
+
+/** A shot group: a set of shots fired at one point of aim. A picture can hold several. */
+export interface ShotGroup {
+  id: string;
+  name: string;
+  /**
+   * Point of aim in target space (mm from the calibration's aim point, y down). Group
+   * center offset and sight correction are measured from here. Always 0,0 on ring targets,
+   * where every group is shot at the same center.
+   */
+  aim: Point;
 }
 
 /** A rectified image with scale and aim point. */
@@ -31,6 +45,12 @@ export interface SessionSummary {
   xCount?: number;
 }
 
+/** Summary of one shot group of a saved session. */
+export interface GroupSummary extends SessionSummary {
+  groupId: string;
+  name: string;
+}
+
 /** A session as stored in IndexedDB. */
 export interface StoredSession {
   id: string;
@@ -47,7 +67,12 @@ export interface StoredSession {
   image: Blob;
   /** Small preview (JPEG). */
   thumb: Blob;
+  /** Summary of the first shot group (the only one in sessions saved before groups existed). */
   summary: SessionSummary;
+  /** Shot groups. Missing in older sessions: all shots form one group aimed at the aim point. */
+  groups?: ShotGroup[];
+  /** One summary per shot group, in the order of `groups`. */
+  groupSummaries?: GroupSummary[];
 }
 
 export interface Settings {
@@ -77,4 +102,6 @@ export interface Work {
   notes: string;
   calib: Calibration;
   shots: Shot[];
+  /** At least one. */
+  groups: ShotGroup[];
 }

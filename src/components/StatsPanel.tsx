@@ -4,6 +4,9 @@ import { mmToMoa, mmToMrad, sightCorrection, type AngularUnit } from '../analysi
 import type { Settings } from '../model';
 
 interface Props {
+  /** Heading and marker color of the shot group shown (when the picture has several). */
+  title?: string;
+  color?: string;
   stats: GroupStats;
   score: ScoreSummary | null;
   distanceM: number;
@@ -19,7 +22,7 @@ const CLICK_PRESETS: Record<AngularUnit, number[]> = {
 const f1 = (v: number) => v.toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
 
-export function StatsPanel({ stats, score, distanceM, settings, onSettings }: Props) {
+export function StatsPanel({ title, color, stats, score, distanceM, settings, onSettings }: Props) {
   const { clickUnit, clickValue } = settings;
   const ang = (mm: number) => (
     <span className="ang">
@@ -39,6 +42,12 @@ export function StatsPanel({ stats, score, distanceM, settings, onSettings }: Pr
 
   return (
     <div className="stats">
+      {title && (
+        <h3 className="stats-title">
+          {color && <span className="swatch" style={{ background: color }} />}
+          {title}
+        </h3>
+      )}
       {score && (
         <div className="score-box">
           <div className="score-main">

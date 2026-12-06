@@ -4,7 +4,8 @@ import { deleteSession, exportSessions, getSession, importSessions, listSessions
 import { TARGETS, getTarget } from '../targets/definitions';
 import { mmToMoa } from '../analysis/units';
 import { decodeBlob } from '../imageUtils';
-import type { StoredSession, Work } from '../model';
+import { ensureGroups, sessionGroupSummaries } from '../analysis/groups';
+import type { SessionSummary, StoredSession, Work } from '../model';
 
 interface Props {
   onOpen: (work: Work) => void;
@@ -19,8 +20,8 @@ const METRICS: { id: Metric; label: string; ringOnly?: boolean }[] = [
   { id: 'scorePerShot', label: 'Average score per shot', ringOnly: true },
 ];
 
-function metricValue(s: StoredSession, m: Metric): number | null {
-  const { summary: sum, distanceM } = s;
+/** The metric for one shot group of a session. */
+function metricValue(sum: SessionSummary, distanceM: number, m: Metric): number | null {
   if (m === 'scorePerShot') return sum.score !== undefined && sum.count ? sum.score / sum.count : null;
   if (sum.count < 2) return null;
   if (m === 'esMoa') return mmToMoa(sum.extremeSpreadMm, distanceM);
@@ -63,15 +64,16 @@ export function HistoryScreen({ onOpen }: Props) {
   const metricDef = METRICS.find((m) => m.id === metric)!;
   const trend: TrendPoint[] = useMemo(
     () =>
-      [...filtered]
-        .reverse()
-        .map((s) => ({ s, v: metricValue(s, metric) }))
-        .filter((o): o is { s: StoredSession; v: number } => o.v !== null)
-        .map(({ s, v }) => ({
-          t: s.createdAt,
-          value: v,
-          detail: `${getTarget(s.targetId).name} · ${s.distanceM} m · ${s.summary.count} shots`,
-        })),
+      // One point per shot group: a picture with three groups adds three points.
+      [...filtered].reverse().flatMap((s) => {
+        const groups = sessionGroupSummaries(s);
+        return groups.flatMap((g) => {
+          const v = metricValue(g, s.distanceM, metric);
+          if (v === null) return [];
+          const name = groups.length > 1 ? `${g.name} · ` : '';
+          return [{ t: s.createdAt, value: v, detail: `${name}${getTarget(s.targetId).name} · ${s.distanceM} m · ${g.count} shots` }];
+        });
+      }),
     [filtered, metric],
   );
   const fmt = (v: number) => (metric === 'esMm' ? `${v.toFixed(0)} mm` : metric === 'scorePerShot' ? v.toFixed(1) : v.toFixed(2));
@@ -89,6 +91,7 @@ export function HistoryScreen({ onOpen }: Props) {
       notes: s.notes,
       calib: { image, pxPerMm: s.pxPerMm, aimPx: s.aimPx },
       shots: s.shots,
+      groups: ensureGroups(s.groups),
     });
   };
 
@@ -176,10 +179,10 @@ export function HistoryScreen({ onOpen }: Props) {
           <section className="card">
             <h2>{metricDef.label}</h2>
             {trend.length >= 1 ? (
-              <TrendChart points={trend} format={fmt} label={`${metricDef.label} over ${trend.length} sessions`} />
+              <TrendChart points={trend} format={fmt} label={`${metricDef.label} over ${trend.length} shot groups`} />
             ) : (
               <p className="hint">
-                {metricDef.ringOnly ? 'No scored ring-target sessions in this selection.' : 'Need sessions with at least 2 shots.'}
+                {metricDef.ringOnly ? 'No scored ring-target sessions in this selection.' : 'Need shot groups with at least 2 shots.'}
               </p>
             )}
           </section>
@@ -187,7 +190,9 @@ export function HistoryScreen({ onOpen }: Props) {
           <ul className="session-list">
             {filtered.map((s) => {
               const t = getTarget(s.targetId);
-              const sum = s.summary;
+              const sums = sessionGroupSummaries(s);
+              const sum = sums[0];
+              const shotCount = sums.reduce((n, g) => n + g.count, 0);
               return (
                 <li key={s.id} className="session">
                   <button type="button" className="session-open" onClick={() => open(s.id)}>
@@ -195,14 +200,24 @@ export function HistoryScreen({ onOpen }: Props) {
                     <div className="session-info">
                       <strong>{new Date(s.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</strong>
                       <span>
-                        {t.name} · {s.distanceM} m · {sum.count} shots
+                        {t.name} · {s.distanceM} m · {sums.length > 1 && `${sums.length} groups · `}
+                        {shotCount} shots
                       </span>
-                      <span>
-                        {sum.count >= 2
-                          ? `${sum.extremeSpreadMm.toFixed(1)} mm (${mmToMoa(sum.extremeSpreadMm, s.distanceM).toFixed(2)} MOA)`
-                          : '–'}
-                        {sum.score !== undefined && ` · ${sum.score} pts${sum.xCount ? ` (${sum.xCount} X)` : ''}`}
-                      </span>
+                      {sums.length === 1 ? (
+                        <span>
+                          {sum.count >= 2
+                            ? `${sum.extremeSpreadMm.toFixed(1)} mm (${mmToMoa(sum.extremeSpreadMm, s.distanceM).toFixed(2)} MOA)`
+                            : '–'}
+                          {sum.score !== undefined && ` · ${sum.score} pts${sum.xCount ? ` (${sum.xCount} X)` : ''}`}
+                        </span>
+                      ) : (
+                        sums.map((g) => (
+                          <span key={g.groupId}>
+                            {g.name}: {g.count >= 2 ? `${g.extremeSpreadMm.toFixed(1)} mm` : `${g.count} shot${g.count === 1 ? '' : 's'}`}
+                            {g.score !== undefined && ` · ${g.score} pts`}
+                          </span>
+                        ))
+                      )}
                       {s.notes && <span className="notes-preview">{s.notes}</span>}
                     </div>
                   </button>

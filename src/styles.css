@@ -351,6 +351,96 @@ main {
   background: #1f6fc5;
 }
 
+/* ---- Shot groups ---- */
+
+.swatch {
+  display: inline-block;
+  width: 0.75em;
+  height: 0.75em;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  margin-right: 6px;
+  vertical-align: baseline;
+  flex: none;
+}
+.canvas-groups {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  right: 60px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.canvas-groups .group-chip {
+  background: rgba(20, 24, 29, 0.82);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(4px);
+  white-space: nowrap;
+}
+.canvas-groups .group-chip.active {
+  background: #1f6fc5;
+  border-color: #fff;
+}
+.groups {
+  margin: 4px 0 14px;
+}
+.groups-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.groups-head h3,
+.stats-title {
+  margin: 0;
+  font-size: 1rem;
+}
+.stats-title {
+  margin-bottom: 8px;
+}
+.group-list {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.group-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  text-align: left;
+}
+.group-row .group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.group-row .group-meta {
+  color: var(--text-2);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.group-edit {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.group-edit label {
+  flex: 1;
+  min-width: 0;
+}
+.group-edit input {
+  width: 100%;
+}
+
 .badge {
   display: inline-block;
   padding: 0 6px;

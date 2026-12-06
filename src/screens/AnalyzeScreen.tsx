@@ -3,13 +3,22 @@ import { ZoomCanvas } from '../components/ZoomCanvas';
 import { useBitmap } from '../components/useBitmap';
 import { StatsPanel } from '../components/StatsPanel';
 import { getTarget, type RingTarget } from '../targets/definitions';
-import { groupStats } from '../analysis/stats';
-import { ringRadii, scoreShots } from '../analysis/scoring';
-import { mmToPx, pxToMm, type Point } from '../analysis/geometry';
+import { ringRadii } from '../analysis/scoring';
+import { add, mmToPx, pxToMm, type Point } from '../analysis/geometry';
+import {
+  aimFromPx,
+  analyzeGroups,
+  carryGroups,
+  groupColor,
+  groupIdOf,
+  nextGroupName,
+  removeGroup,
+  summarize,
+} from '../analysis/groups';
 import { detectShots } from '../detect';
 import { encodeJpeg } from '../imageUtils';
 import { saveSession } from '../storage/db';
-import { newId, type Settings, type Shot, type StoredSession, type Work } from '../model';
+import { newId, type Calibration, type Settings, type Shot, type ShotGroup, type StoredSession, type Work } from '../model';
 
 interface Props {
   initial: Work;
@@ -18,20 +27,25 @@ interface Props {
   onNew: () => void;
 }
 
-type Mode = 'shots' | 'aim';
+/** shots: add / select / move. aim: tap sets the point of aim. assign: tap moves a hole to the active group. */
+type Mode = 'shots' | 'aim' | 'assign';
+
+/** What one undo step restores. */
+interface Snapshot {
+  shots: Shot[];
+  groups: ShotGroup[];
+  calib: Calibration;
+}
 
 const COLORS = {
-  auto: '#20c4f4',
-  uncertain: '#ff9f1c',
-  manual: '#3ddc97',
   selected: '#ff3b6b',
   rings: 'rgba(32, 196, 244, 0.55)',
-  group: '#ffd23f',
 };
 
 export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
   const [work, setWork] = useState<Work>(initial);
-  const [history, setHistory] = useState<Shot[][]>([]);
+  const [history, setHistory] = useState<Snapshot[]>([]);
+  const [activeId, setActiveId] = useState<string>(initial.groups[0].id);
   const [selected, setSelected] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('shots');
   const [busy, setBusy] = useState<string | null>(null);
@@ -42,19 +56,28 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
   const target = getTarget(work.targetId);
   const { calib, caliberMm } = work;
   const bitmap = useBitmap(calib.image);
-  const stats = useMemo(() => groupStats(work.shots, caliberMm), [work.shots, caliberMm]);
-  const score = useMemo(
-    () => (target.kind === 'ring' ? scoreShots(target, work.shots, caliberMm) : null),
-    [target, work.shots, caliberMm],
-  );
+  const { groups } = work;
+  const active = groups.find((g) => g.id === activeId) ?? groups[0];
+  const multi = groups.length > 1;
+  // Statistics and score per shot group; the panel shows the active one.
+  const analyses = useMemo(() => analyzeGroups(groups, work.shots, target, caliberMm), [groups, work.shots, target, caliberMm]);
+  const current = analyses.find((a) => a.group.id === active.id) ?? analyses[0];
+  // Per shot: which group (by position) and its number within that group.
+  const shotInfo = useMemo(() => {
+    const info = new Map<string, { group: number; n: number }>();
+    for (const a of analyses) a.shots.forEach((s, i) => info.set(s.id, { group: a.index, n: i + 1 }));
+    return info;
+  }, [analyses]);
 
   const update = useCallback(
     (patch: Partial<Work>, recordUndo = true) => {
-      if (recordUndo && patch.shots) setHistory((h) => [...h.slice(-49), work.shots]);
+      if (recordUndo && (patch.shots || patch.groups || patch.calib)) {
+        setHistory((h) => [...h.slice(-49), { shots: work.shots, groups: work.groups, calib: work.calib }]);
+      }
       setWork((w) => ({ ...w, ...patch }));
       setDirty(true);
     },
-    [work.shots],
+    [work.shots, work.groups, work.calib],
   );
 
   const setShots = useCallback((shots: Shot[], recordUndo = true) => update({ shots }, recordUndo), [update]);
@@ -63,10 +86,37 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
     if (!history.length) return;
     const prev = history[history.length - 1];
     setHistory(history.slice(0, -1));
-    setWork((w) => ({ ...w, shots: prev }));
+    // Renaming is not an undo step, so groups keep the name they have now.
+    setWork((w) => ({
+      ...w,
+      ...prev,
+      groups: prev.groups.map((g) => ({ ...g, name: w.groups.find((c) => c.id === g.id)?.name ?? g.name })),
+    }));
     setSelected(null);
     setDirty(true);
   }, [history]);
+
+  const addGroup = useCallback(() => {
+    // A new group starts with the active group's point of aim; holes are then tapped into it.
+    const g: ShotGroup = { id: newId(), name: nextGroupName(groups), aim: active.aim };
+    update({ groups: [...groups, g] });
+    setActiveId(g.id);
+    setSelected(null);
+    setMode('assign');
+  }, [groups, active, update]);
+
+  const deleteGroup = useCallback(() => {
+    if (groups.length < 2) return;
+    const next = removeGroup(groups, work.shots, active.id);
+    update(next);
+    setActiveId(next.groups[0].id);
+    setMode('shots');
+  }, [groups, work.shots, active, update]);
+
+  const renameGroup = useCallback(
+    (name: string) => update({ groups: groups.map((g) => (g.id === active.id ? { ...g, name } : g)) }, false),
+    [groups, active, update],
+  );
 
   const deleteSelected = useCallback(() => {
     if (!selected) return;
@@ -93,7 +143,7 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
 
   const hitTest = useCallback(
     (p: Point, scale: number) => {
-      if (mode !== 'shots') return null;
+      if (mode === 'aim') return null;
       const r = Math.max(calPx / 2, 14 / scale);
       let best = -1;
       let bestD = Infinity;
@@ -113,14 +163,30 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
   const onTap = useCallback(
     (p: Point, hit: number | null) => {
       if (mode === 'aim') {
-        // Moving the aim point shifts every shot's coordinates (shots stay put on the image).
-        const oldAim = calib.aimPx;
-        const shots = work.shots.map((s) => {
-          const px = mmToPx(s, oldAim, calib.pxPerMm);
-          return { ...s, ...pxToMm(px, p, calib.pxPerMm) };
-        });
-        update({ calib: { ...calib, aimPx: p }, shots });
+        if (target.kind === 'ring') {
+          // Ring targets have one center for every group. Moving it shifts every shot's
+          // coordinates (shots stay put on the image).
+          const oldAim = calib.aimPx;
+          const shots = work.shots.map((s) => {
+            const px = mmToPx(s, oldAim, calib.pxPerMm);
+            return { ...s, ...pxToMm(px, p, calib.pxPerMm) };
+          });
+          update({ calib: { ...calib, aimPx: p }, shots });
+        } else {
+          // Elsewhere each group has its own point of aim.
+          const aim = aimFromPx(p, calib.aimPx, calib.pxPerMm);
+          update({ groups: groups.map((g) => (g.id === active.id ? { ...g, aim } : g)) });
+        }
         setMode('shots');
+        return;
+      }
+      if (mode === 'assign') {
+        // Tapping a hole moves it to the active group. Empty paper does nothing here, so a
+        // near miss doesn't add a shot.
+        if (hit !== null && groupIdOf(work.shots[hit], groups) !== active.id) {
+          const id = work.shots[hit].id;
+          setShots(work.shots.map((s) => (s.id === id ? { ...s, groupId: active.id } : s)));
+        }
         return;
       }
       if (hit !== null) {
@@ -132,9 +198,9 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
         setSelected(null);
         return;
       }
-      setShots([...work.shots, { id: newId(), ...pxToMm(p, calib.aimPx, calib.pxPerMm), auto: false }]);
+      setShots([...work.shots, { id: newId(), ...pxToMm(p, calib.aimPx, calib.pxPerMm), auto: false, groupId: active.id }]);
     },
-    [mode, calib, work.shots, selected, update, setShots],
+    [mode, target, calib, work.shots, groups, active, selected, update, setShots],
   );
 
   // Offset between the pointer and the shot center when a drag starts, so the shot doesn't jump.
@@ -172,41 +238,50 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
         }
       }
 
-      // Aim point.
-      const a = 14 / scale;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 3 / scale;
-      ctx.beginPath();
-      ctx.moveTo(aim.x - a, aim.y);
-      ctx.lineTo(aim.x + a, aim.y);
-      ctx.moveTo(aim.x, aim.y - a);
-      ctx.lineTo(aim.x, aim.y + a);
-      ctx.stroke();
-      ctx.strokeStyle = COLORS.selected;
-      ctx.lineWidth = 1.5 / scale;
-      ctx.stroke();
+      // Points of aim: the target center on ring targets, one per group elsewhere.
+      const cross = (at: Point, size: number, color: string) => {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3 / scale;
+        ctx.beginPath();
+        ctx.moveTo(at.x - size, at.y);
+        ctx.lineTo(at.x + size, at.y);
+        ctx.moveTo(at.x, at.y - size);
+        ctx.lineTo(at.x, at.y + size);
+        ctx.stroke();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5 / scale;
+        ctx.stroke();
+      };
+      if (target.kind === 'ring' || !multi) {
+        cross(shotPx(active.aim), 14 / scale, COLORS.selected);
+      } else {
+        for (const a of analyses) {
+          if (a.group.id !== active.id) cross(shotPx(a.group.aim), 10 / scale, groupColor(a.index));
+        }
+        cross(shotPx(active.aim), 14 / scale, groupColor(current.index));
+      }
 
-      if (stats.count >= 2) {
-        const c = shotPx(stats.center);
-        // Mean radius circle.
+      // Per group: mean radius circle, extreme spread and center.
+      for (const a of analyses) {
+        if (a.stats.count < 2) continue;
+        const c = shotPx(add(a.stats.center, a.group.aim));
+        ctx.globalAlpha = a.group.id === active.id ? 1 : 0.6;
         ctx.setLineDash([6 / scale, 4 / scale]);
-        ctx.strokeStyle = COLORS.group;
+        ctx.strokeStyle = groupColor(a.index);
         ctx.lineWidth = lw;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, stats.meanRadius * calib.pxPerMm, 0, Math.PI * 2);
+        ctx.arc(c.x, c.y, a.stats.meanRadius * calib.pxPerMm, 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
-        // Extreme spread.
-        if (stats.extremeSpreadPair) {
-          const [i, j] = stats.extremeSpreadPair;
-          const p = shotPx(work.shots[i]);
-          const q = shotPx(work.shots[j]);
+        if (a.stats.extremeSpreadPair) {
+          const [i, j] = a.stats.extremeSpreadPair;
+          const p = shotPx(a.shots[i]);
+          const q = shotPx(a.shots[j]);
           ctx.beginPath();
           ctx.moveTo(p.x, p.y);
           ctx.lineTo(q.x, q.y);
           ctx.stroke();
         }
-        // Group center.
         const g = 9 / scale;
         ctx.lineWidth = 2.5 / scale;
         ctx.beginPath();
@@ -215,38 +290,41 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
         ctx.moveTo(c.x + g, c.y - g);
         ctx.lineTo(c.x - g, c.y + g);
         ctx.stroke();
+        ctx.globalAlpha = 1;
       }
 
-      // Shots.
+      // Shots: colored by group, numbered within their group, dashed if "to check".
       const r = Math.max(calPx / 2, 7 / scale);
       ctx.font = `600 ${12 / scale}px system-ui, sans-serif`;
-      work.shots.forEach((s, i) => {
+      for (const s of work.shots) {
         const p = shotPx(s);
-        const color =
-          s.id === selected ? COLORS.selected : !s.auto ? COLORS.manual : s.uncertain ? COLORS.uncertain : COLORS.auto;
+        const info = shotInfo.get(s.id);
+        const color = s.id === selected ? COLORS.selected : groupColor(info?.group ?? 0);
         ctx.lineWidth = (s.id === selected ? 3 : 2) / scale;
         ctx.strokeStyle = 'rgba(0,0,0,0.6)';
         ctx.beginPath();
         ctx.arc(p.x, p.y, r + 1 / scale, 0, Math.PI * 2);
         ctx.stroke();
         ctx.strokeStyle = color;
+        if (s.uncertain) ctx.setLineDash([4 / scale, 3 / scale]);
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.setLineDash([]);
         ctx.fillStyle = color;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 1.8 / scale, 0, Math.PI * 2);
         ctx.fill();
-        const label = String(i + 1);
+        const label = String(info?.n ?? '');
         const tx = p.x + r + 3 / scale;
         const ty = p.y - r * 0.6;
         ctx.lineWidth = 3 / scale;
         ctx.strokeStyle = 'rgba(0,0,0,0.75)';
         ctx.strokeText(label, tx, ty);
         ctx.fillText(label, tx, ty);
-      });
+      }
     },
-    [calib, target, stats, work.shots, selected, calPx, shotPx],
+    [calib, target, analyses, current, active, multi, shotInfo, work.shots, selected, calPx, shotPx],
   );
 
   const redetect = async () => {
@@ -254,8 +332,9 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
     setBusy('Finding bullet holes…');
     try {
       const found = await detectShots(calib, target, caliberMm, settings.sensitivity);
-      // Keep shots added by hand; replace the auto-detected ones.
-      setShots([...work.shots.filter((s) => !s.auto), ...found]);
+      // Keep shots added by hand; replace the auto-detected ones. A hole found again stays
+      // in its group; new ones go to the active group.
+      setShots([...work.shots.filter((s) => !s.auto), ...carryGroups(found, work.shots, groups, caliberMm, active.id)]);
       setSelected(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -271,6 +350,8 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
       const [image, thumb] = await Promise.all([encodeJpeg(calib.image, Infinity, 0.88), encodeJpeg(calib.image, 320, 0.8)]);
       const id = work.sessionId ?? newId();
       const now = Date.now();
+      const summaries = analyses.map(summarize);
+      const { groupId: _groupId, name: _name, ...firstSummary } = summaries[0];
       const session: StoredSession = {
         id,
         createdAt: work.createdAt,
@@ -284,16 +365,9 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
         aimPx: calib.aimPx,
         image,
         thumb,
-        summary: {
-          count: stats.count,
-          extremeSpreadMm: stats.extremeSpread,
-          meanRadiusMm: stats.meanRadius,
-          offsetXMm: stats.center.x,
-          offsetYMm: stats.center.y,
-          score: score?.total,
-          decimalScore: score?.decimalTotal,
-          xCount: score?.xCount,
-        },
+        summary: firstSummary,
+        groups,
+        groupSummaries: summaries,
       };
       await saveSession(session);
       setWork((w) => ({ ...w, sessionId: id }));
@@ -318,22 +392,61 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
           onTap={onTap}
           onDrag={mode === 'shots' ? onDrag : undefined}
           redrawKey={draw}
-          className={mode === 'aim' ? 'crosshair' : undefined}
+          className={mode !== 'shots' ? 'crosshair' : undefined}
         />
+        {/* Short labels, and only what applies to the current mode: on a phone a second row would cover the picture. */}
         <div className="canvas-toolbar">
           <button type="button" onClick={undo} disabled={!history.length} title="Undo (Ctrl+Z)">
             Undo
           </button>
-          <button type="button" onClick={deleteSelected} disabled={!selected} title="Delete selected shot (Del)">
-            Delete shot
-          </button>
-          <button
-            type="button"
-            className={mode === 'aim' ? 'active' : ''}
-            onClick={() => setMode((m) => (m === 'aim' ? 'shots' : 'aim'))}
-            title="Tap the image to set the point of aim"
-          >
-            {mode === 'aim' ? 'Tap aim point…' : 'Set aim point'}
+          {mode !== 'assign' && (
+            <>
+              <button type="button" onClick={deleteSelected} disabled={!selected} title="Delete selected shot (Del)">
+                Delete
+              </button>
+              <button
+                type="button"
+                className={mode === 'aim' ? 'active' : ''}
+                onClick={() => setMode((m) => (m === 'aim' ? 'shots' : 'aim'))}
+                title={
+                  target.kind === 'ring' || !multi
+                    ? 'Tap the image to set the point of aim'
+                    : `Tap the image to set the point of aim of ${active.name}`
+                }
+              >
+                {mode === 'aim' ? 'Tap aim point…' : 'Aim point'}
+              </button>
+            </>
+          )}
+          {multi && mode !== 'aim' && (
+            <button
+              type="button"
+              className={mode === 'assign' ? 'active' : ''}
+              onClick={() => {
+                setSelected(null);
+                setMode((m) => (m === 'assign' ? 'shots' : 'assign'));
+              }}
+              title="Tap holes to move them to the active group"
+            >
+              {mode === 'assign' ? `Tap holes for ${active.name || 'the group'} · Done` : 'Assign'}
+            </button>
+          )}
+        </div>
+        <div className="canvas-groups" role="group" aria-label="Active shot group">
+          {analyses.map((a) => (
+            <button
+              key={a.group.id}
+              type="button"
+              className={a.group.id === active.id ? 'group-chip active' : 'group-chip'}
+              aria-pressed={a.group.id === active.id}
+              onClick={() => setActiveId(a.group.id)}
+            >
+              <span className="swatch" style={{ background: groupColor(a.index) }} />
+              {a.group.name} · {a.stats.count}
+            </button>
+          ))}
+          <button type="button" className="group-chip" onClick={addGroup} title="Add a shot group">
+            + Group
           </button>
         </div>
       </div>
@@ -351,23 +464,72 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
           {uncertainCount > 0 && (
             <>
               {' '}
-              <span className="badge uncertain">{uncertainCount} to check</span> (orange) may be overlapping holes.
+              <span className="badge uncertain">{uncertainCount} to check</span> (dashed) may be overlapping holes.
             </>
           )}
         </p>
         {target.kind !== 'ring' && (
           <p className="hint small">
-            The aim point (red cross) starts at the center of {target.kind === 'grid' ? 'the marked rectangle' : 'the photo'} —
-            use <strong>Set aim point</strong> to move it to where you aimed.
+            The aim point (cross) starts at the center of {target.kind === 'grid' ? 'the marked rectangle' : 'the photo'} —
+            use <strong>Aim point</strong> to move it to where you aimed{multi ? ` with ${active.name}` : ''}.
           </p>
         )}
+
+        <section className="groups">
+          <div className="groups-head">
+            <h3>Shot groups</h3>
+            <button type="button" onClick={addGroup}>
+              + Add group
+            </button>
+          </div>
+          <ul className="group-list">
+            {analyses.map((a) => (
+              <li key={a.group.id}>
+                <button
+                  type="button"
+                  className={a.group.id === active.id ? 'group-row active' : 'group-row'}
+                  aria-pressed={a.group.id === active.id}
+                  onClick={() => setActiveId(a.group.id)}
+                >
+                  <span className="swatch" style={{ background: groupColor(a.index) }} />
+                  <span className="group-name">{a.group.name || 'Unnamed'}</span>
+                  <span className="group-meta">
+                    {a.stats.count} shot{a.stats.count === 1 ? '' : 's'}
+                    {a.stats.count >= 2 && ` · ${a.stats.extremeSpread.toFixed(1)} mm`}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="group-edit">
+            <label>
+              Name
+              <input type="text" value={active.name} maxLength={40} onChange={(e) => renameGroup(e.target.value)} />
+            </label>
+            <button type="button" onClick={deleteGroup} disabled={!multi} title="Its shots move to the first remaining group">
+              Delete group
+            </button>
+          </div>
+          <p className="hint small">
+            {multi ? (
+              <>
+                New shots go to the active group. To move existing holes, press <strong>Assign</strong> and tap them.
+                {target.kind !== 'ring' && ' Each group has its own aim point.'}
+              </>
+            ) : (
+              'Several groups on one picture? Add a group, then tap the holes that belong to it.'
+            )}
+          </p>
+        </section>
         {target.kind === 'ring' && calib.refined === false && (
           <p className="warn small">Perspective could not be refined from the ring lines; scores near a ring edge may be off.</p>
         )}
 
         <StatsPanel
-          stats={stats}
-          score={score}
+          title={multi ? active.name || 'Unnamed' : undefined}
+          color={multi ? groupColor(current.index) : undefined}
+          stats={current.stats}
+          score={current.score}
           distanceM={work.distanceM}
           settings={settings}
           onSettings={onSettings}
@@ -409,7 +571,7 @@ export function AnalyzeScreen({ initial, settings, onSettings, onNew }: Props) {
 
         <div className="button-row end">
           <button type="button" onClick={onNew}>
-            New group
+            New picture
           </button>
           <button type="button" className="primary" onClick={save} disabled={!!busy || (!dirty && !!savedAt)}>
             {savedAt && !dirty ? 'Saved ✓' : work.sessionId ? 'Save changes' : 'Save session'}

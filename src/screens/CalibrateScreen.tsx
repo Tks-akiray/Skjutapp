@@ -10,6 +10,7 @@ import { toImageData } from '../imageUtils';
 import type { Point } from '../analysis/geometry';
 import { orderQuad, squareToQuad } from '../analysis/quad';
 import type { Calibration, Settings, Work } from '../model';
+import { defaultGroup } from '../analysis/groups';
 import type { Setup } from './ImportScreen';
 
 interface Props {
@@ -220,6 +221,7 @@ export function CalibrateScreen({ setup, settings, onSettings, onBack, onDone }:
         notes: '',
         calib,
         shots,
+        groups: [defaultGroup()],
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
